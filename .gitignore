@@ -1,0 +1,7 @@
+.DS_Store
+._*
+node_modules/
+coverage/
+*.log
+# vlastní dumpy BIOS a nešířitelné cartridge — jen pro osobní použití
+/private/

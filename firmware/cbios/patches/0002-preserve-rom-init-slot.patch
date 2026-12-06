@@ -1,0 +1,17 @@
+--- a/src/main.asm
++++ b/src/main.asm
+@@ -1000,11 +1000,13 @@
+                 ; By postponing the interrupt as long as possible,
+                 ; there is a better chance they will boot correctly.
+                 ; For example the game "Koronis Rift" depends on this.
++                ; Preserve the scanner's slot ID before the VDP poll replaces A.
++                ; Initializers that RET must not restart the scan from slot 0.
++                push    af
+ search_roms_init_waitv:
+                 in      a,($99)
+                 or      a
+                 jp      m,search_roms_init_waitv
+-                push    af
+                 push    hl
+                 call    calslt
+                 di

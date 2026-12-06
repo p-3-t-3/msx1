@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="cs">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Webový emulátor MSX1 PAL s firmwarem C-BIOS, cartridge, klávesnicí a zvukem AY.">
+  <title>MSX1 — Webulátor</title>
+  <style>
+    /* Vzhled sjednocený s webulátory PMD 85 a Ondra SPO 186. */
+    :root {
+      --phos:   #c8e0c8;   /* fosforová zeleň textu            */
+      --bezel:  #20241f;   /* rámeček CRT                       */
+      --panel:  #262b23;   /* skříň ovládacího sloupce          */
+      --bay:    #242a22;   /* lůžko malých ovladačů             */
+      --bay-hi: #333c30;   /* lůžko při najetí                  */
+      --slot:   #0e100c;   /* médijní šachta — skoro černá      */
+      --act:    #191d16;   /* akční tlačítko v šachtě           */
+      --act-hi: #232a1f;   /* akční tlačítko při najetí         */
+      --edge:   #000;      /* ryté hrany                        */
+      --accent: #8fb08f;   /* zelený akcent                     */
+      --brass:  #c9a24b;   /* mosazný akcent (aktivní / hover)  */
+      --danger: #d98b5f;   /* teplý akcent pro RESET / eject    */
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh; display: flex; flex-direction: column;
+      align-items: center; justify-content: center;
+      background: radial-gradient(circle at 50% 25%, #1a1e18, #0c0e0b 72%);
+      background-color: #0c0e0b;
+      color: var(--phos); font-family: "Courier New", monospace; padding: 24px;
+    }
+
+    /* ---- mřížka: vlevo titulek + obrazovka, vpravo sloupec, dole oddělovač ---- */
+    .app {
+      display: grid; gap: 14px 18px;
+      grid-template-columns: min-content min-content;
+      grid-template-rows: min-content min-content min-content 1fr min-content;
+      align-items: start;
+    }
+    .head  { grid-column: 1; grid-row: 1; }
+    .stage { grid-column: 1; grid-row: 2; }
+    .under { grid-column: 1; grid-row: 3; }
+    #debug-panel { grid-column: 1; grid-row: 4; }
+    .rail  { grid-column: 2; grid-row: 2 / span 3; }
+    .foot  { grid-column: 1 / span 2; grid-row: 5; }
+
+    h1#title {
+      font-size: 14px; letter-spacing: 3px; font-weight: normal; opacity: .7;
+      text-transform: uppercase; text-align: center;
+    }
+
+    /* ---- CRT ---- */
+    .crt {
+      background: #000; border: 14px solid var(--bezel); border-radius: 18px;
+      box-shadow: 0 0 0 2px #000, 0 18px 50px rgba(0,0,0,.7), inset 0 0 60px rgba(0,0,0,.9);
+      padding: 10px; position: relative;
+    }
+    /* Velikost .tube nastavuje fitCrt() tak, aby jeden pixel VDP byl vždy
+       celý počet FYZICKÝCH pixelů (k). 768×576 je jen výchozí stav. */
+    .tube { position: relative; width: 768px; height: 576px; margin: 0 auto; }
+    #screen, #scanlines {
+      position: absolute; inset: 0; display: block;
+      width: 100%; height: 100%; image-rendering: pixelated;
+    }
+    #screen { background: #000; outline: none; }
+    /* Scanlines — samostatné plátno s bitmapou přesně v device pixelech. */
+    #scanlines { z-index: 1; pointer-events: none; }
+    .crt.no-scanlines #scanlines { display: none; }
+
+    /* výzva k vložení cartridge, dokud je šachta prázdná */
+    #overlay {
+      position: absolute; inset: 10px; z-index: 2; pointer-events: none;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+      color: var(--accent); font-size: 13px; letter-spacing: 2px; text-align: center; padding: 20px;
+    }
+    #overlay .big { font-size: 16px; letter-spacing: 3px; color: var(--phos); text-transform: uppercase; }
+    #overlay.hidden { display: none; }
+
+    /* Hláška „zvuk čeká na kliknutí“ — prohlížeč pustí zvuk až po interakci */
+    .sound-hint {
+      position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 3;
+      max-width: calc(100% - 40px);
+      background: rgba(0,0,0,.82); color: var(--phos);
+      border: 1px solid var(--brass); border-radius: 6px; padding: 8px 14px;
+      font: inherit; font-size: 13px; letter-spacing: 2px; text-transform: uppercase;
+      cursor: pointer; box-shadow: 0 0 18px rgba(201,162,75,.25);
+      animation: sound-hint-pulse 2.4s ease-in-out infinite;
+    }
+    .sound-hint[hidden] { display: none; }
+    .sound-hint:hover, .sound-hint:focus-visible { background: #000; border-color: var(--phos); outline: none; }
+    @keyframes sound-hint-pulse { 50% { border-color: var(--accent); box-shadow: none; } }
+    @media (prefers-reduced-motion: reduce) { .sound-hint { animation: none; } }
+
+    .stage:fullscreen {
+      background: #000; display: flex; align-items: center; justify-content: center;
+      width: 100vw; height: 100vh;
+    }
+    .stage:fullscreen .crt { border-width: 0; border-radius: 0; box-shadow: none; padding: 0; }
+    .stage:fullscreen #overlay { inset: 0; }
+
+    .stage.drag .crt { outline: 2px dashed var(--brass); outline-offset: 6px; }
+
+    /* ---- pod obrazovkou: celá obrazovka + LED + stav ---- */
+    .under { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+    .status { font-size: 12px; opacity: .8; display: flex; align-items: center; gap: 8px; min-height: 16px; }
+    .status.error { color: var(--danger); opacity: 1; }
+    .led {
+      display: inline-block; width: 9px; height: 9px; border-radius: 50%;
+      background: #3a4136; flex: none;
+    }
+    .led.on { background: #7dff7d; box-shadow: 0 0 8px #7dff7d; }
+
+    #fullscreen {
+      background: #3a4136; color: var(--phos); border: 1px solid var(--edge); border-radius: 7px;
+      padding: 9px 16px; font-family: inherit; font-size: 12px; letter-spacing: 1px; cursor: pointer;
+    }
+    #fullscreen:hover { background: #47503f; color: var(--brass); }
+
+    /* ---- ovládací sloupec ---- */
+    .rail {
+      display: flex; flex-direction: column; gap: 10px;
+      background: var(--panel); padding: 14px; border-radius: 12px; border: 1px solid var(--edge);
+      width: 320px; box-shadow: inset 0 1px 0 rgba(255,255,255,.03);
+    }
+    .rail .grp { display: flex; flex-direction: column; gap: 8px; }
+    .rail hr { width: 100%; height: 1px; border: 0; background: var(--edge); opacity: .6; margin: 2px 0; }
+    .label { font-size: 10px; letter-spacing: 2px; opacity: .55; text-transform: uppercase; }
+
+    /* médijní šachta */
+    .slot {
+      display: flex; align-items: center; gap: 14px;
+      background: var(--slot); border: 1px solid var(--edge); border-radius: 10px; padding: 10px 14px;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.03), inset 0 0 24px rgba(0,0,0,.55);
+    }
+    .slot > svg.media { width: 50px; height: auto; flex: none; }
+    .slot .body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+    .slot .top { display: flex; align-items: center; gap: 12px; }
+    .slot .kind { font-size: 11px; letter-spacing: 2px; text-transform: uppercase; color: #7c877a; flex: none; }
+    .slot .acts { display: flex; gap: 6px; }
+    .slot .name { font-size: 12px; color: #5f6a5d; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .slot .name.set { color: var(--brass); }
+    .slot .sub { font-size: 10px; color: #5f6a5d; letter-spacing: 1px; }
+    .slot input[type=file] { display: none; }
+
+    .slot .act {
+      width: 30px; height: 28px; display: grid; place-items: center; padding: 0;
+      background: var(--act); color: var(--phos); border: 1px solid var(--edge); border-radius: 6px; cursor: pointer;
+    }
+    .slot .act:hover { background: var(--act-hi); color: var(--brass); }
+    .slot .act .ic { width: 16px; height: 16px; display: block; pointer-events: none; }
+    .slot .act.eject:hover { color: var(--danger); }
+    .slot .act:disabled { opacity: .3; cursor: not-allowed; }
+    .slot .act:disabled:hover { background: var(--act); color: inherit; }
+
+    /* obecná tlačítka */
+    .btns { display: flex; gap: 8px; }
+    .btns button {
+      flex: 1; background: #3a4136; color: var(--phos); border: 1px solid var(--edge); border-radius: 7px;
+      padding: 9px 6px; font-family: inherit; font-size: 12px; letter-spacing: 1px; cursor: pointer;
+    }
+    .btns button:hover { background: #47503f; }
+    .btns button.on { color: var(--brass); box-shadow: inset 0 0 0 1px rgba(201,162,75,.4); }
+    #btn-reset:hover { color: var(--danger); box-shadow: inset 0 0 0 1px rgba(217,139,95,.4); }
+
+    /* obraz — scanlines */
+    .palette { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    .swatch {
+      display: flex; align-items: center; gap: 10px; cursor: pointer; text-align: left;
+      background: var(--bay); border: 1px solid var(--edge); border-radius: 8px; padding: 7px 10px;
+      color: var(--phos); font-family: inherit;
+    }
+    .swatch:hover { background: var(--bay-hi); }
+    .swatch.on { box-shadow: inset 0 0 0 1px rgba(201,162,75,.5); }
+    .swatch .chips { display: flex; gap: 3px; flex: none; }
+    .swatch .chips i { width: 12px; height: 16px; border-radius: 2px; display: block; box-shadow: inset 0 0 0 1px rgba(0,0,0,.5); }
+    .swatch .chips i.lines { background: repeating-linear-gradient(to bottom, #c8e0c8 0 2px, #000 2px 4px); }
+    .swatch .lbl { font-size: 11px; letter-spacing: 1px; opacity: .8; }
+    .swatch.on .lbl { color: var(--brass); opacity: 1; }
+
+    /* ---- debug ---- */
+    #debug-panel {
+      width: 100%; background: var(--slot); border: 1px solid var(--edge); border-radius: 10px;
+      padding: 10px 14px; font-size: 12px; color: var(--accent); display: none;
+    }
+    #debug-panel.visible { display: block; }
+    #debug-panel pre { white-space: pre; line-height: 1.6; overflow-x: auto; }
+
+    /* ---- dolní oddělovač ---- */
+    .foot {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      border-top: 1px solid var(--edge); padding-top: 12px; font-size: 11px; letter-spacing: 1px;
+    }
+    .foot a { color: var(--accent); text-decoration: none; opacity: .8; }
+    .foot a:hover { opacity: 1; color: var(--brass); }
+    .foot .home::before { content: "‹ "; }
+    .foot .docs::after  { content: " ›"; }
+
+    /* ---- nápověda ---- */
+    dialog {
+      width: min(620px, calc(100vw - 32px)); max-height: calc(100vh - 32px);
+      margin: auto; padding: 22px; overflow: auto;
+      color: var(--phos); background: var(--panel); border: 1px solid var(--edge); border-radius: 12px;
+      font-family: inherit; line-height: 1.5;
+    }
+    dialog::backdrop { background: rgba(0,0,0,.78); }
+    dialog h2 { color: var(--brass); font-size: 1.05em; margin-bottom: 12px; letter-spacing: 1px; }
+    dialog h3 { color: var(--accent); font-size: .9em; margin: 16px 0 6px; }
+    dialog p, dialog li { font-size: .78em; }
+    dialog ul { margin-left: 20px; }
+    dialog code { color: var(--brass); }
+    dialog .close-row { text-align: right; margin-top: 18px; }
+    dialog .close-row button {
+      background: #3a4136; color: var(--phos); border: 1px solid var(--edge); border-radius: 7px;
+      padding: 8px 16px; font-family: inherit; cursor: pointer;
+    }
+
+    /* Úzké okno: vše pod sebe. */
+    @media (max-width: 1220px) {
+      body { padding: 8px; justify-content: flex-start; }
+      .app {
+        width: min(100%, 816px);
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: none;
+      }
+      .head, .stage, .under, .rail, #debug-panel, .foot { grid-column: 1; grid-row: auto; }
+      .rail { width: 100%; }
+      .crt { border-width: 8px; border-radius: 12px; padding: 6px; }
+      #overlay { inset: 6px; }
+    }
+  
+    .firmware { font-size: 12px; line-height: 1.7; color: var(--accent); }
+    .firmware strong { color: var(--brass); font-weight: normal; }
+    #bios-name { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #gamepad-info { overflow-wrap: anywhere; }
+    .firmware p { margin-top: 6px; }
+    select { width: 100%; min-width: 0; background: var(--slot); color: var(--phos); border: 1px solid #46503f; border-radius: 6px; padding: 9px; font: inherit; font-size: 12px; }
+    #cart-info { line-height: 1.5; }
+    #debug-panel { min-width: 0; }
+    .touch-controls { display: flex; gap: 8px; }
+    .touch-controls button { touch-action: none; user-select: none; -webkit-user-select: none; }
+    .btns button { min-height: 40px; }
+    .foot { flex-wrap: wrap; }
+    @media (max-width: 1220px) { .app { min-width: 0; } }
+</style>
+</head>
+<body>
+  <main class="app">
+    <header class="head"><h1 id="title">MSX1 · PAL · WEBULÁTOR</h1></header>
+    <section class="stage" id="stage" aria-label="Obrazovka MSX; sem můžete přetáhnout cartridge nebo snapshot">
+      <div class="crt" id="crt"><div class="tube" id="tube">
+        <canvas id="screen" width="256" height="192" tabindex="0" aria-label="Obrazovka emulovaného MSX1. Kliknutím sem zapnete klávesnici."></canvas>
+        <canvas id="scanlines" width="1" height="576" aria-hidden="true"></canvas>
+      </div>
+      <button id="sound-hint" class="sound-hint" type="button" hidden>🔇 Zvuk je vypnutý · zapnete ho kliknutím</button>
+      </div>
+    </section>
+    <div class="under">
+      <button id="fullscreen" type="button" title="Přepnout na celou obrazovku (nebo dvojklik na obraz)">⛶ Celá obrazovka</button>
+      <span class="status" id="status-box" role="status"><span class="led" id="led" aria-hidden="true"></span><span id="status">Startuji C-BIOS…</span></span>
+    </div>
+    <section id="debug-panel" aria-label="Diagnostika stroje"><pre id="debug"></pre></section>
+    <aside class="rail" aria-label="Ovládání MSX">
+      <div class="slot">
+        <svg class="media" viewBox="0 0 90 72" aria-hidden="true">
+          <rect x="12" y="8" width="66" height="54" rx="4" fill="#2b2f28" stroke="#000"/>
+          <path d="M18 14h54M18 18h54" stroke="#151713" stroke-width="2"/>
+          <rect x="20" y="24" width="50" height="26" rx="2" fill="#c9a24b"/>
+          <text x="45" y="41" text-anchor="middle" font-family="monospace" font-size="12" font-weight="bold" fill="#2b2f28">MSX</text>
+          <path d="M22 65h46" stroke="#8a8f86" stroke-width="6"/>
+        </svg>
+        <div class="body">
+          <div class="top"><span class="kind">CARTRIDGE</span><span class="acts">
+            <button class="act" id="cart-load" type="button" aria-label="Vložit cartridge" title="Vložit .rom nebo .bin">↓</button>
+            <button class="act eject" id="cart-eject" type="button" aria-label="Vyjmout cartridge" title="Vyjmout cartridge" disabled>⏏</button>
+          </span></div>
+          <span class="name" id="cart-name">— prázdno —</span><span class="sub" id="cart-info">Slot 1</span>
+        </div>
+        <input type="file" id="cart-file" accept=".rom,.bin">
+      </div>
+      <div class="grp"><label class="label" for="mapper">Mapper cartridge</label>
+        <select id="mapper"><option>Auto</option><option>Normal</option><option>ASCII8</option><option>ASCII16</option><option>Konami</option><option>KonamiSCC</option></select>
+      </div>
+      <hr>
+      <div class="grp">
+        <div class="btns"><button id="btn-reset" type="button">⟲ RESET</button><button id="btn-pause" type="button" aria-pressed="false">⏸ PAUZA</button><button id="btn-sound" class="on" type="button" aria-pressed="true" title="Zapnout / vypnout zvuk">🔊 ZVUK</button></div>
+        <div class="btns"><button id="btn-demo" type="button">▶ DIAGNOSTIKA</button></div>
+        <div class="btns"><button id="btn-snap-save" type="button" title="Uložit snapshot .esnap">💾 ULOŽIT</button><button id="btn-snap-load" type="button" title="Nahrát snapshot .esnap">📂 NAHRÁT</button></div>
+        <input id="snapshot-file" type="file" accept=".esnap" hidden>
+        <div class="btns"><button id="btn-debug" type="button" aria-pressed="false">⚙ DEBUG</button><button id="btn-help" type="button">? NÁPOVĚDA</button></div>
+      </div>
+      <div class="grp"><span class="label">Obraz</span><div class="palette">
+        <button class="swatch" id="btn-scanlines" type="button" aria-pressed="true"><span class="chips"><i class="lines"></i></span><span class="lbl">Scanlines</span></button>
+      </div></div>
+      <hr>
+      <div class="firmware"><span class="label">Firmware</span><p><strong id="bios-name">C-BIOS 0.29a · PAL</strong><br>64 KiB RAM · 16 KiB VRAM</p><p id="bios-info">C-BIOS spouští cartridge.<br>MSX BASIC neobsahuje.</p></div>
+      <div class="btns"><button id="btn-bios-load" type="button">NAHRÁT BIOS</button><button id="btn-bios-default" type="button" disabled>C-BIOS</button></div>
+      <input id="bios-file" type="file" accept=".rom,.bin" hidden>
+      <div class="grp"><label class="label" for="joystick-keys">Ovládání</label><select id="joystick-keys"><option value="both">Klávesnice + joystick na klávesách</option><option value="keyboard">Jen klávesnice MSX</option></select><span class="firmware" id="gamepad-info">Gamepad připojíte stiskem tlačítka na ovladači.</span></div>
+      <div class="grp"><span class="label">Dotykové ovládání</span><div class="btns touch-controls">
+        <button type="button" data-key="ArrowUp" aria-label="Nahoru">↑</button><button type="button" data-key="ArrowDown" aria-label="Dolů">↓</button>
+        <button type="button" data-key="ArrowLeft" aria-label="Vlevo">←</button><button type="button" data-key="ArrowRight" aria-label="Vpravo">→</button><button type="button" data-key="Space">MEZERA</button>
+      </div></div>
+    </aside>
+    <footer class="foot"><a class="home" href="https://p3t3.org">P3T3.org</a><span>MSX1 · PAL</span><a class="docs" href="README.md">Dokumentace</a></footer>
+  </main>
+  <dialog id="help-dialog" aria-labelledby="help-title">
+    <h2 id="help-title">MSX1 — Rychlý start</h2>
+    <p>Počítač startuje s firmwarem C-BIOS, který neobsahuje BASIC. Vložte cartridge, nebo zvolte Diagnostika a vyzkoušejte přiložený původní testovací program.</p>
+    <h3>Cartridge</h3>
+    <ul><li>Nahrajte soubor .rom / .bin z počítače, nebo ho přetáhněte na obrazovku. Vložení i vyjmutí cartridge počítač resetuje.</li><li>Cartridge a zvolený mapper si prohlížeč zapamatuje, pokud mu to dovolí jeho úložiště.</li><li>Volba Auto se řídí značkou v názvu souboru, například [ASCII8], a jinak odhadem. Když hra nejede, zvolte mapper ručně. Stránkování Konami SCC funguje, zvuk SCC zatím ne.</li><li>Odkaz s parametrem <code>?CART=diagnostic</code> spustí <code>carts/diagnostic.rom</code>. Start C-BIOS trvá několik sekund.</li></ul>
+    <h3>Klávesnice a zvuk</h3>
+    <p>Pro hraní klikněte na obrazovku. Klávesy MSX odpovídají fyzickým pozicím na americké klávesnici. Levý Alt = GRAPH, pravý Alt = CODE, Pause = STOP, End = SELECT. F6–F10 = Shift + F1–F5. Joystick 1 ovládají šipky, mezerník (fire 1) a N (fire 2).</p>
+    <p>Diagnostika se ovládá šipkami vlevo / vpravo a mezerník zahraje tón. Prohlížeč pustí zvuk až po prvním kliknutí nebo stisku klávesy; tlačítko Zvuk ho ztlumí. Tlačítka dotykového ovládání fungují i prstem.</p>
+    <p>Až dva standardní gamepady se mapují na joystickové porty MSX 1 a 2 (D-pad / levá páčka, tlačítka A a B). Aby gamepad prohlížeč uviděl, stiskněte na něm libovolné tlačítko. Volba Jen klávesnice MSX zařídí, že šipky, mezerník a N přestanou zároveň ovládat joystick 1.</p>
+    <h3>BIOS a snapshoty</h3>
+    <p>Nahrát BIOS přijme váš vlastní 32KB dump MSX1 a restartuje počítač. Zůstane jen v této relaci prohlížeče; tlačítko C-BIOS vrátí přiložený firmware. Zda bude k dispozici BASIC, záleží na vašem dumpu.</p>
+    <p>Některé kompilované cartridge, například Calebe Adventure, volají rutiny MSX BASICu. Když se běh zastaví s hláškou o potřebném BIOSu, nahrajte tlačítkem Nahrát BIOS svůj dump, který BASIC obsahuje.</p>
+    <p>Uložit stáhne snapshot ve formátu ESNAP; Nahrát nebo přetažení souboru .esnap ho obnoví. Snapshot obsahuje aktuální BIOS i cartridge, takže soubory s vlastními dumpy nikomu neposílejte. Nahrání obnoví i uložený stav pauzy; nastavení zvuku a právě držené klávesy se neukládají.</p>
+    <h3>Co emulátor umí</h3>
+    <p>MSX1 PAL, C-BIOS nebo vlastní BIOS, běžné cartridge i MegaROM, klávesnice, gamepady, zvuk AY a snapshoty ESNAP. Disketa a magnetofon jsou v plánu.</p>
+    <p><a href="licenses/README.md">Autoři komponent a licence</a></p>
+    <div class="close-row"><button type="button" id="help-close">Zavřít</button></div>
+  </dialog>
+<script src="src/cpu/Z80.js"></script>
+<script src="src/video/TMS9918.js"></script>
+<script src="src/machine/CBios.js"></script>
+<script src="src/machine/DemoRom.js"></script>
+<script src="src/machine/MsxCartridge.js"></script>
+<script src="src/machine/MsxMemory.js"></script>
+<script src="src/machine/MsxKeyboard.js"></script>
+<script src="src/machine/MsxJoystick.js"></script>
+<script src="src/audio/AY8910.js"></script>
+<script src="src/audio/AYAudio.js"></script>
+<script src="src/machine/MsxMachine.js"></script>
+<script src="src/snapshot/ESnap.js"></script>
+<script src="src/snapshot/MsxSnapshot.js"></script>
+<script src="src/ui/app.js?v=2"></script>
+</body>
+</html>

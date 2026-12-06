@@ -1,0 +1,94 @@
+--- a/src/main.asm
++++ b/src/main.asm
+@@ -628,7 +628,13 @@
+ ; The game "Hacker" jumps directly to this location($0D02).
+ ; Star force calls $0D0E.
+ 
+-                ds      $0D01 - $
++; MSX1 Webulator: deterministic data in unused padding (C-BIOS issue 14).
++; Preserve all addresses; no game or original MSX BIOS bytes are copied.
++rng_padding_video_start:
++                rept $0D01 - $
++                db (($ * 73) ^ ($ >> 3) ^ ($ >> 8) ^ $A7) & $FF
++                endr
++rng_padding_video_end:
+ ; for all wrong jumper,put RET instruction there
+                 ret
+                 pop     ix  ; $0D02
+@@ -3088,7 +3094,13 @@
+ 
+                 jp      hang_up_mode
+ 
+-                ds      $1bbf - $
++; MSX1 Webulator: deterministic data in unused padding (C-BIOS issue 14).
++; Preserve all addresses; no game or original MSX BIOS bytes are copied.
++rng_padding_font_start:
++                rept $1bbf - $
++                db (($ * 73) ^ ($ >> 3) ^ ($ >> 8) ^ $A7) & $FF
++                endr
++rng_padding_font_end:
+                 include "font.asm"
+ ;
+ ; This routine is called just after displaying the logo.
+@@ -3192,7 +3204,13 @@
+ 
+ ; FM Music Macro is calling the routine(seems to display message).
+ ; in : HL(an address of string with null termination)
+-                ds      $6678 - $
++; MSX1 Webulator: deterministic data in unused padding (C-BIOS issue 14).
++; Preserve all addresses; no game or original MSX BIOS bytes are copied.
++rng_padding_tail_start:
++                rept $6678 - $
++                db (($ * 73) ^ ($ >> 3) ^ ($ >> 8) ^ $A7) & $FF
++                endr
++rng_padding_tail_end:
+                 call    prn_text ; as a substitution
+ 
+ 
+--- a/src/statements.asm
++++ b/src/statements.asm
+@@ -26,7 +26,13 @@
+ ;
+ 
+ ; part of ROM Basic
+-                ds      $3193 - $
++; MSX1 Webulator: deterministic data in unused padding (C-BIOS issue 14).
++; Preserve all addresses; no game or original MSX BIOS bytes are copied.
++rng_padding_multiply_start:
++                rept $3193 - $
++                db (($ * 73) ^ ($ >> 3) ^ ($ >> 8) ^ $A7) & $FF
++                endr
++rng_padding_multiply_end:
+ 
+ ;-----------------------------
+ ;$3193 - Multiply
+@@ -67,7 +73,13 @@
+                 ret
+ rombas_text:    db      "ROMBAS",0
+ 
+-                ds      $392e - $
++; MSX1 Webulator: deterministic data in unused padding (C-BIOS issue 14).
++; Preserve all addresses; no game or original MSX BIOS bytes are copied.
++rng_padding_runloop_start:
++                rept $392e - $
++                db (($ * 73) ^ ($ >> 3) ^ ($ >> 8) ^ $A7) & $FF
++                endr
++rng_padding_runloop_end:
+ ; runloop table
+ 
+                 dw      rombas_niy,rombas_niy,rombas_niy
+@@ -107,7 +119,13 @@
+                 dw      rombas_niy
+ 
+ ; statement table
+-                ds      $39de - $
++; MSX1 Webulator: deterministic data in unused padding (C-BIOS issue 14).
++; Preserve all addresses; no game or original MSX BIOS bytes are copied.
++rng_padding_statements_start:
++                rept $39de - $
++                db (($ * 73) ^ ($ >> 3) ^ ($ >> 8) ^ $A7) & $FF
++                endr
++rng_padding_statements_end:
+                 dw      rombas_niy,rombas_niy,rombas_niy
+                 dw      rombas_niy,rombas_niy,rombas_niy
+                 dw      rombas_niy,rombas_niy,rombas_niy
