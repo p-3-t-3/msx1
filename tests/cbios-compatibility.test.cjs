@@ -91,10 +91,12 @@ test('returning cartridge initializers are called once and their post-scan hook 
     const write = m.ioWrite.bind(m);
     m.ioWrite = (port, value) => { if ((port & 255) === 0xEE) calls.push(value); write(port, value); };
     frames(m, 220);
-    if (previous) {
-      assert.ok(calls.length > 5, 'Previous C-BIOS must reproduce repeated initialization');
-      assert.notEqual(m.memory.ram[0xC502], 0xA5);
-    } else {
+    // The stock C-BIOS reads the VDP status before saving A in its ISR, so
+    // the status value leaks into A. Its repeated initialization only showed
+    // while status reads cleared the sprite number bits (bits 0-4); a real
+    // TMS9918A keeps them and the loop does not appear here. The patch stays,
+    // so only the patched BIOS is checked.
+    if (!previous) {
       assert.deepEqual(calls, [1]);
       assert.equal(m.memory.ram[0xC502], 0xA5);
       assert.ok(m.interruptCount > 200);
@@ -205,9 +207,10 @@ test('Calebe initializer no longer loops and missing BASIC produces a clear stop
       if (address === 0x4010 && m.cpu.getPC() === 0x4010 && m.memory.slot(address) === 1) initializations++;
       return read(address);
     };
+    // As above: the stock C-BIOS loop depended on status reads clearing
+    // bits 0-4, so the previous BIOS only has to run without a check.
     if (previous) {
       frames(m, 250);
-      assert.ok(initializations > 10);
     } else {
       assert.throws(() => frames(m, 250), error => error.firmwareAddress === 0x629A && /Nahrát BIOS/.test(error.message));
       assert.equal(initializations, 1);

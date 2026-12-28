@@ -69,7 +69,7 @@ test('PSG I/O selects joystick connector and respects direction/common/trigger o
   const { MsxMachine } = context();
   const m = new MsxMachine();
   const write = (reg, value) => { m.ioWrite(0xA0, reg); m.ioWrite(0xA1, value); };
-  write(7, 0x3F); write(15, 3);
+  write(7, 0xBF); write(15, 3); // Port B output: it selects the connector.
   m.joystick.keyDown({ code: 'ArrowUp' });
   m.joystick.keyDown({ code: 'Space' });
   m.ioWrite(0xA0, 14);

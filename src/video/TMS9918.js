@@ -46,7 +46,11 @@ class TMS9918 {
   writeControl(value) {
     value &= 0xFF;
     if (this.controlLatch === 0) {
+      // The first byte lands in the address low byte at once (TMS9918A
+      // behaviour that some programs rely on); it is also kept as the value
+      // of a register write.
       this.controlFirstByte = value;
+      this.address = (this.address & 0x3F00) | value;
       this.controlLatch = 1;
       return;
     }
@@ -80,8 +84,10 @@ class TMS9918 {
   }
 
   readStatus() {
+    // Reading clears F, 5S and C. Bits 0-4 (the fifth or last sprite number)
+    // are not flags and keep their value.
     const value = this.status;
-    this.status = 0;
+    this.status &= 0x1F;
     this.controlLatch = 0;
     return value;
   }
@@ -165,12 +171,18 @@ class TMS9918 {
     return sprites;
   }
 
+  // M1 = R1 bit 4, M2 = R1 bit 3, M3 = R0 bit 1. The combinations with
+  // more than one bit set are the undocumented modes: M3 with M1 or M2 gives
+  // the text or multicolor screen addressed like Graphics II, M1+M2 a fixed
+  // 40-column bar pattern.
   get mode() {
-    if (this.registers[0] & 0x02) return 'GRAPHICS_II';
-    const bits = (this.registers[1] >>> 3) & 3;
-    if (bits === 1) return 'MULTICOLOR';
-    if (bits === 2) return 'TEXT';
-    return 'GRAPHICS_I';
+    const m1 = (this.registers[1] & 0x10) !== 0;
+    const m2 = (this.registers[1] & 0x08) !== 0;
+    const m3 = (this.registers[0] & 0x02) !== 0;
+    if (m1 && m2) return 'ILLEGAL';
+    if (m1) return m3 ? 'TEXT_BITMAP' : 'TEXT';
+    if (m2) return m3 ? 'MULTICOLOR_BITMAP' : 'MULTICOLOR';
+    return m3 ? 'GRAPHICS_II' : 'GRAPHICS_I';
   }
 
   beginVBlank() {
@@ -191,17 +203,22 @@ class TMS9918 {
       return this.framebuffer;
     }
 
-    switch (this.mode) {
+    const mode = this.mode;
+    switch (mode) {
       case 'GRAPHICS_II': this.#renderGraphicsII(); break;
-      case 'MULTICOLOR': this.#renderMulticolor(); break;
-      case 'TEXT': this.#renderText(); break;
+      case 'MULTICOLOR':
+      case 'MULTICOLOR_BITMAP': this.#renderMulticolor(); break;
+      case 'TEXT':
+      case 'TEXT_BITMAP': this.#renderText(); break;
+      case 'ILLEGAL': this.#renderIllegal(); break;
       default: this.#renderGraphicsI(); break;
     }
 
-    // The TMS9918A does not display sprites in Text mode. In the bitmap and
-    // multicolor modes, sprites are composited after the background. Lower
-    // SAT numbers have priority, so draw from 31 down to 0.
-    if (this.mode !== 'TEXT') this.#renderSprites();
+    // M1 (the text modes) turns sprites off. In the other modes sprites are
+    // composited after the background; lower SAT numbers have priority.
+    if (mode !== 'TEXT' && mode !== 'TEXT_BITMAP' && mode !== 'ILLEGAL') {
+      this.#renderSprites();
+    }
 
     return this.framebuffer;
   }
@@ -209,14 +226,24 @@ class TMS9918 {
   #nameTableAddress() { return (this.registers[2] & 0x0F) << 10; }
   #spriteAttributeTableAddress() { return (this.registers[5] & 0x7F) << 7; }
   #spritePatternTableAddress() { return (this.registers[6] & 0x07) << 11; }
+  // With M3 set (Graphics II and its variants) R3 bit 7 and R4 bit 2 pick the
+  // table base; the remaining bits become address masks below.
+  #m3() { return (this.registers[0] & 0x02) !== 0; }
   #colorTableAddress() {
-    const mask = this.mode === 'GRAPHICS_II' ? 0x80 : 0xFF;
+    const mask = this.#m3() ? 0x80 : 0xFF;
     return (this.registers[3] & mask) << 6;
   }
   #patternTableAddress() {
-    const mask = this.mode === 'GRAPHICS_II' ? 0x04 : 0x07;
+    const mask = this.#m3() ? 0x04 : 0x07;
     return (this.registers[4] & mask) << 11;
   }
+  // Graphics II masks on the 10-bit character number (name + 256 per third).
+  // R3 bits 6-0 mask the colour table, R4 bits 1-0 the thirds of the pattern
+  // table. On the TMS99xx the colour mask also limits the pattern mask (MAME,
+  // tms9928a update_table_masks), so R3 = 9Fh, R4 = 00h mirrors the first
+  // third's tables into the other two.
+  #colorMask() { return ((this.registers[3] & 0x7F) << 3) | 7; }
+  #patternMask() { return ((this.registers[4] & 0x03) << 8) | (this.#colorMask() & 0xFF); }
   #mainBackground() { return this.registers[7] & 0x0F; }
   #mainForeground() {
     const c = this.registers[7] >>> 4;
@@ -378,15 +405,16 @@ class TMS9918 {
     const nameBase = this.#nameTableAddress();
     const patternBase = this.#patternTableAddress();
     const colorBase = this.#colorTableAddress();
+    const patternMask = this.#patternMask();
+    const colorMask = this.#colorMask();
 
     for (let row = 0; row < 24; row++) {
-      const sectionOffset = (row >>> 3) * 0x800;
+      const third = (row >>> 3) << 8;
       for (let col = 0; col < 32; col++) {
-        const chr = this.vram[(nameBase + row * 32 + col) & 0x3FFF];
+        const chr = this.vram[(nameBase + row * 32 + col) & 0x3FFF] + third;
         for (let py = 0; py < 8; py++) {
-          const offs = sectionOffset + chr * 8 + py;
-          const patt = this.vram[(patternBase + offs) & 0x3FFF];
-          const colors = this.vram[(colorBase + offs) & 0x3FFF];
+          const patt = this.vram[(patternBase + (chr & patternMask) * 8 + py) & 0x3FFF];
+          const colors = this.vram[(colorBase + (chr & colorMask) * 8 + py) & 0x3FFF];
           const fg = colors >>> 4;
           const bg = colors & 0x0F;
           for (let px = 0; px < 8; px++) {
@@ -397,15 +425,20 @@ class TMS9918 {
     }
   }
 
+  // With M3 (TEXT_BITMAP) the characters are addressed like Graphics II:
+  // 256 more per third of the screen, through the pattern mask.
   #renderText() {
     const nameBase = this.#nameTableAddress();
     const patternBase = this.#patternTableAddress();
     const fg = this.#mainForeground();
     const bg = this.#mainBackground();
+    const bitmap = this.#m3();
+    const patternMask = bitmap ? this.#patternMask() : 0xFF;
 
     for (let row = 0; row < 24; row++) {
+      const third = bitmap ? (row >>> 3) << 8 : 0;
       for (let col = 0; col < 40; col++) {
-        const chr = this.vram[(nameBase + row * 40 + col) & 0x3FFF];
+        const chr = (this.vram[(nameBase + row * 40 + col) & 0x3FFF] + third) & patternMask;
         for (let py = 0; py < 8; py++) {
           const patt = this.vram[(patternBase + chr * 8 + py) & 0x3FFF];
           for (let px = 0; px < 6; px++) {
@@ -416,13 +449,28 @@ class TMS9918 {
     }
   }
 
+  // M1+M2: no VRAM access, 40 columns of 4 pixels foreground, 2 background.
+  #renderIllegal() {
+    const fg = this.#mainForeground();
+    const bg = this.#mainBackground();
+    for (let y = 0; y < 192; y++) {
+      for (let col = 0; col < 40; col++) {
+        for (let px = 0; px < 6; px++) this.#putPixel(8 + col * 6 + px, y, px < 4 ? fg : bg);
+      }
+    }
+  }
+
+  // With M3 (MULTICOLOR_BITMAP) the blocks are addressed like Graphics II.
   #renderMulticolor() {
     const nameBase = this.#nameTableAddress();
     const patternBase = this.#patternTableAddress();
+    const bitmap = this.#m3();
+    const patternMask = bitmap ? this.#patternMask() : 0xFF;
 
     for (let row = 0; row < 24; row++) {
+      const third = bitmap ? (row >>> 3) << 8 : 0;
       for (let col = 0; col < 32; col++) {
-        const chr = this.vram[(nameBase + row * 32 + col) & 0x3FFF];
+        const chr = (this.vram[(nameBase + row * 32 + col) & 0x3FFF] + third) & patternMask;
         for (let blockY = 0; blockY < 2; blockY++) {
           // Multicolor selects the pattern byte by the character row (mod 4)
           // and the vertical half: byte = (row & 3) * 2 + half.

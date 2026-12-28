@@ -34,7 +34,8 @@ function buildDemo() {
   address(0x11, 0x1B00); call('vramAddress'); a(0xD0); out(0x98); // End sprites.
   address(0x21, 0x19D0); address(0x22, 0xC100); // Cursor address.
   emit(0xAF); address(0x32, 0xC102); // Frame counter.
-  writePsg(0, 0xFE); writePsg(1, 0); writePsg(7, 0x3E);
+  // R7: tone A only, port A input, port B output (it selects the joystick).
+  writePsg(0, 0xFE); writePsg(1, 0); writePsg(7, 0xBE);
   writePsg(8, 0); writePsg(15, 0x03); // Joystick 1, common low, triggers high.
   emit(0xFB);                        // EI; BIOS services IM1, keyboard and VDP.
   label('loop');
